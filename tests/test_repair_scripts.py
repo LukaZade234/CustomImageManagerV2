@@ -1,9 +1,13 @@
-"""The one-off repairs for 2026-09-27: noted names, and GIFs stored as `.png`."""
+"""The one-off repairs: noted names, GIFs stored as `.png`, stills stored as `.webp`."""
+
+from io import BytesIO
 
 import pytest
+from PIL import Image
 
 import catalog_import
-from scripts import relink_gifs, strip_name_notes
+from image_utils import content_hash, detect_format
+from scripts import relink_gifs, relink_webp, strip_name_notes
 
 
 def _catalog(db, *names):
@@ -104,3 +108,56 @@ class TestRelinkGifs:
             relink_gifs._relink(self._Session(), row, delete_old=False)
         stored = clean_db.get_connection().execute("SELECT url FROM custom_images").fetchone()
         assert stored["url"] == row["url"]
+
+
+class TestRelinkWebp:
+    OLD = "https://cdn.imgchest.com/files/old.webp"
+
+    class _Session:
+        def get(self, url, timeout):
+            buf = BytesIO()
+            Image.new("RGB", (32, 32), "red").save(buf, "WEBP")
+
+            class _Response:
+                content = buf.getvalue()
+
+                def raise_for_status(self):
+                    pass
+
+            return _Response()
+
+    def _relink(self, clean_db, monkeypatch, link):
+        clean_db.add_custom_images("Rex (SP)", [self.OLD, "https://cdn.imgchest.com/files/ok.png"])
+        [row] = relink_webp._candidates()
+        sent = {}
+
+        def fake_upload(path, upload_name):
+            sent.update(format=detect_format(path), hash=content_hash(path), name=upload_name)
+            return "https://imgchest.com/p/new", link, "new"
+
+        monkeypatch.setattr(relink_webp.imgchest_utils, "upload_to_imgchest", fake_upload)
+        try:
+            relink_webp._relink(self._Session(), row, delete_old=False)
+        finally:
+            stored = clean_db.get_connection().execute(
+                "SELECT url, imgchest_post_id, content_hash FROM custom_images WHERE id = ?",
+                (row["id"],),
+            )
+            self.stored = dict(stored.fetchone())
+        return sent
+
+    def test_uploads_a_real_png_and_points_the_row_at_it(self, clean_db, monkeypatch):
+        new = "https://cdn.imgchest.com/files/new.png"
+        sent = self._relink(clean_db, monkeypatch, new)
+        assert sent["format"] == "PNG"
+        assert sent["name"].startswith("rex-sp-")
+        assert self.stored == {
+            "url": new,
+            "imgchest_post_id": "new",
+            "content_hash": sent["hash"],
+        }
+
+    def test_refuses_a_link_that_is_still_not_png(self, clean_db, monkeypatch):
+        with pytest.raises(RuntimeError):
+            self._relink(clean_db, monkeypatch, "https://cdn.imgchest.com/files/new.webp")
+        assert self.stored["url"] == self.OLD

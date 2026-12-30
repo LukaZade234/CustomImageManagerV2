@@ -79,10 +79,13 @@ class TestAddingTheSameFile:
         self, client, clean_db, make_signed_in, monkeypatch
     ):
         """Not of the raw upload: the backfill can only ever see the stored
-        file, so hashing anything else would be unmatchable."""
+        file, so hashing anything else would be unmatchable. A JPEG, because a
+        plain PNG can come out of the encoder byte for byte as it went in."""
         make_signed_in()
         calls = _fake_imgchest(monkeypatch)
-        payload = _png_bytes()
+        buf = BytesIO()
+        Image.new("RGB", (48, 48), "red").save(buf, "JPEG")
+        payload = buf.getvalue()
 
         _add(client, "Rem", payload)
         row = (
@@ -92,6 +95,41 @@ class TestAddingTheSameFile:
         )
         assert row["content_hash"] == calls[0][1]
         assert row["content_hash"] != hashlib.sha256(payload).hexdigest()
+
+    def test_an_image_stored_while_uploads_were_webp_is_still_recognised(
+        self, client, clean_db, make_signed_in, monkeypatch
+    ):
+        """Those rows carry the hash of the WebP encoding, not of a PNG."""
+        make_signed_in()
+        calls = _fake_imgchest(monkeypatch)
+        payload = _png_bytes()
+        old = BytesIO()
+        Image.open(_buf(payload)).convert("RGB").save(old, "WEBP", quality=90, method=4)
+        url = "https://cdn.imgchest.com/files/old.png"
+        clean_db.add_custom_images(
+            "Rem", [url], content_hashes={url: hashlib.sha256(old.getvalue()).hexdigest()}
+        )
+
+        body = _add(client, "Rem", payload).get_json()
+        assert body["duplicates"][0]["existing"]["url"] == url
+        assert calls == []
+
+    def test_a_webp_that_was_stored_untouched_is_still_recognised(
+        self, client, clean_db, make_signed_in, monkeypatch
+    ):
+        make_signed_in()
+        calls = _fake_imgchest(monkeypatch)
+        buf = BytesIO()
+        Image.new("RGB", (48, 48), "red").save(buf, "WEBP", quality=70)
+        payload = buf.getvalue()
+        url = "https://cdn.imgchest.com/files/old.png"
+        clean_db.add_custom_images(
+            "Rem", [url], content_hashes={url: hashlib.sha256(payload).hexdigest()}
+        )
+
+        body = _add(client, "Rem", payload, filename="picture.webp").get_json()
+        assert body["duplicates"][0]["existing"]["url"] == url
+        assert calls == []
 
     def test_the_override_uploads_it_anyway(self, client, clean_db, make_signed_in, monkeypatch):
         make_signed_in()

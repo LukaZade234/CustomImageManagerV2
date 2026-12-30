@@ -1,4 +1,5 @@
 import hashlib
+import io
 import os
 
 from PIL import Image, ImageOps
@@ -22,25 +23,23 @@ MAX_DIMENSION_REJECT = 4096
 # JPEGs under this size can still decode to huge PNGs — we always resize by MAX_DIMENSION below.
 # Should match MAX_FILE_SIZE in upload_imgchest.py.
 MAX_FILE_SIZE_SKIP_DIM_CHECK = 30 * 1024 * 1024  # 30MB
-# Output must fit ImgChest upload limit (same as upload_imgchest.MAX_FILE_SIZE).
-MAX_OUTPUT_BYTES = 30 * 1024 * 1024
 
-# Uploads are stored as WebP, under a .png name.
+# Uploads are stored as real PNGs, because the link has to end in .png.
 #
-# Mudae's $ai command will not accept a URL that does not end in .png, but it
-# renders whatever bytes arrive — verified against a real card. So the extension
-# is a compatibility requirement and the format underneath is ours to choose.
-#
-# WebP at 90 is both smaller and faster than the PNG this replaced: measured on a
-# real upload, 121 KB against 958 KB, and 39ms to encode against 76ms. It is
-# also what keeps images at full resolution — the shrink loop below exists
-# because a PNG often would not fit ImgChest's limit, and at an eighth the size
-# it now almost never runs.
+# Mudae's $ai command will not accept a still whose URL does not end in .png.
+# Uploads used to be WebP bytes under a .png name, which was far smaller, and
+# worked while ImgChest took a link's extension from the filename. Between
+# 2026-12-29 and 2026-12-30 it began taking it from the bytes: WebP comes back
+# as a .webp link whatever the file is called, and the same file is a 404 under
+# .png. So the bytes now have to match the name. The gallery is unaffected by
+# the larger files; it renders our own thumbnails.
 #
 # The exception is an animated GIF, which is uploaded untouched and must keep a
 # `.gif` name: `imgchest_utils.upload_to_imgchest` swaps the suffix for it.
-WEBP_QUALITY = 90
 UPLOAD_SUFFIX = ".png"
+# What uploads were encoded at before that. Only `legacy_content_hash` uses it,
+# and changing it would stop older images being recognised as duplicates.
+_LEGACY_WEBP_QUALITY = 90
 
 # Read from the file's own bytes rather than its name. Deciding by extension is
 # how WebP files came to be stored under .png names without anyone noticing, and
@@ -116,8 +115,7 @@ def _output_path_for(input_path):
 def prepare_for_upload(input_path):
     """Normalise an image for ImgChest. Returns (path, None) or (None, error).
 
-    Output is WebP bytes with a .png name — see UPLOAD_SUFFIX above for why both
-    halves of that are deliberate.
+    Output is always a real PNG; see UPLOAD_SUFFIX above for why.
 
     Re-encoding is not only about size. It is also what caps the dimensions,
     applies EXIF rotation and, by rewriting the pixels, strips metadata: a photo
@@ -141,21 +139,6 @@ def prepare_for_upload(input_path):
                 _log(f"REJECT: dimensions {w}x{h} exceed max {MAX_DIMENSION_REJECT}px")
                 return None, f"Image too large ({w}×{h}px, max {MAX_DIMENSION_REJECT}px)"
 
-            # Already a still WebP within limits: re-encoding lossy to lossy
-            # compounds artefacts for no gain, so pass it through. This is the
-            # one case where skipping genuinely protects quality.
-            if (
-                source_format == "WEBP"
-                and not is_animated(input_path)
-                and w <= MAX_DIMENSION
-                and h <= MAX_DIMENSION
-                and file_size <= MAX_OUTPUT_BYTES
-            ):
-                _log("already a still WebP within limits, keeping as-is")
-                output_path = _output_path_for(input_path)
-                os.replace(input_path, output_path)
-                return output_path, None
-
             img = ImageOps.exif_transpose(img)
             w, h = img.size
 
@@ -165,39 +148,18 @@ def prepare_for_upload(input_path):
                 _log(f"resizing {w}x{h} -> {new_size[0]}x{new_size[1]} (ratio={ratio:.3f})")
                 img = img.resize(new_size, _RESAMPLE)
 
-            # WebP has no palette mode, and alpha costs bytes for images that do
-            # not use it.
+            # Alpha costs bytes for images that do not use it.
             img = img.convert("RGBA" if img.mode in ("RGBA", "LA", "PA") else "RGB")
 
+            # No size loop: at MAX_DIMENSION square even incompressible RGBA is
+            # about 16 MB, well inside ImgChest's 30 MB limit.
             output_path = _output_path_for(input_path)
-            _log(f"encoding WebP q{WEBP_QUALITY} to {output_path}")
-            img.save(output_path, "WEBP", quality=WEBP_QUALITY, method=4)
-            out_size = os.path.getsize(output_path)
+            _log(f"encoding PNG to {output_path}")
+            # Pillow would otherwise copy the source's colour profile across,
+            # which is wrong after a conversion from, say, CMYK.
+            img.save(output_path, "PNG", icc_profile=None)
 
-            # Retained for the pathological case. At an eighth of PNG's size this
-            # should now be unreachable in practice.
-            quality = WEBP_QUALITY
-            guard = 0
-            while out_size > MAX_OUTPUT_BYTES and guard < 8:
-                guard += 1
-                quality = max(60, quality - 10)
-                w0, h0 = img.size
-                img = img.resize((max(32, int(w0 * 0.85)), max(32, int(h0 * 0.85))), _RESAMPLE)
-                _log(f"{out_size / (1024 * 1024):.2f} MB over limit, retrying at q{quality}")
-                img.save(output_path, "WEBP", quality=quality, method=4)
-                out_size = os.path.getsize(output_path)
-
-            if out_size > MAX_OUTPUT_BYTES:
-                try:
-                    os.remove(output_path)
-                except OSError:
-                    pass
-                return None, (
-                    f"Still {out_size / (1024 * 1024):.2f} MB after scaling; ImgChest allows at "
-                    f"most {MAX_OUTPUT_BYTES // (1024 * 1024)} MB."
-                )
-
-            _log(f"prepare done: {output_path} ({out_size / 1024:.0f} KB)")
+            _log(f"prepare done: {output_path} ({os.path.getsize(output_path) / 1024:.0f} KB)")
             return output_path, None
 
     except Exception as e:
@@ -243,3 +205,20 @@ def content_hash(path):
         _log(f"content_hash failed for {path}: {type(e).__name__}: {e}")
         return None
     return digest.hexdigest()
+
+
+def legacy_content_hash(prepared_path):
+    """The `content_hash` this image would have had when uploads were WebP.
+
+    Rows added before 2026-12-30 carry the hash of a WebP encoding, so a PNG's
+    own hash can never match them. Re-encoding the prepared pixels the old way
+    reproduces it. None if the file cannot be read.
+    """
+    buffer = io.BytesIO()
+    try:
+        with Image.open(prepared_path) as img:
+            img.save(buffer, "WEBP", quality=_LEGACY_WEBP_QUALITY, method=4)
+    except Exception as e:
+        _log(f"legacy_content_hash failed for {prepared_path}: {type(e).__name__}: {e}")
+        return None
+    return hashlib.sha256(buffer.getvalue()).hexdigest()

@@ -270,7 +270,7 @@ disappearing — indistinguishable from someone deleting them, but unrelated.
 | `catalog_import.py` | 613 | Parses `$wa`/`$ima` extracts into `character_catalog` |
 | `remote_images.py` | 343 | SSRF guards, remote fetch, ImgChest naming |
 | `identity.py` | 235 | Cookie pseudonyms and the Discord binding |
-| `image_utils.py` | 218 | Pillow validation, format detection, WebP conversion |
+| `image_utils.py` | 218 | Pillow validation, format detection, PNG conversion |
 | `imgchest_utils.py` | 210 | ImgChest upload client with retry/backoff |
 | `discord_auth.py` | 169 | OAuth2 flow (`identify` scope only) |
 | `ratelimit.py` | 115 | Per-identity fixed-window limits |
@@ -693,7 +693,7 @@ Still open:
 | Issue | Location | Impact |
 |---|---|---|
 | Discord self-bot ToS | `mudae_service.py` | An account ban would remove every Mudae feature |
-| Uploads are WebP bytes under a `.png` name | `image_utils.py` | Rests on Discord sniffing content rather than trusting the extension. If that changes, every custom image stops rendering at once |
+| Images added before 2026-12-30 are WebP bytes under a `.png` name | `image_utils.py` | New uploads are real PNGs, because ImgChest now takes the link's extension from the bytes. The older links still work, but rest on Discord sniffing content rather than trusting the extension. If that changes, every one of those images stops rendering at once |
 | No deployment from CI | — | Deliberate — the origin polls because it has no inbound access. Checks run in CI; deploys do not |
 
 The two-databases fork is resolved: the cut-over took the **exact-copy** path, and the v1 data is

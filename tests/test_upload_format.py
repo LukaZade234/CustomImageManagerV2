@@ -5,9 +5,9 @@ Two rules, both learned the hard way from what is already in the library:
 - Decide by the file's **bytes**, never its name. Deciding by extension is how
   WebP files ended up stored under `.png` names, and how uploads skipped the
   dimension cap entirely — there is an 11,036px image in there because of it.
-- Keep the `.png` extension for everything re-encoded. Mudae's $ai command will
-  not accept a still whose URL does not end in .png, but it renders whatever
-  bytes arrive. An animated GIF, kept as-is, is the one upload named `.gif`.
+- Everything re-encoded is a real PNG under a `.png` name. Mudae's $ai command
+  will not accept a still whose URL does not end in .png, and ImgChest takes the
+  link's extension from the bytes. An animated GIF, kept as-is, is the one upload named `.gif`.
 """
 
 import hashlib
@@ -43,18 +43,23 @@ class TestFormatDetection:
 
 
 class TestPrepareForUpload:
-    def test_output_is_webp_under_a_png_name(self, tmp_path):
-        out, err = image_utils.prepare_for_upload(_write(tmp_path, "in.jpg", "JPEG"))
+    @pytest.mark.parametrize("fmt", ["JPEG", "WEBP", "PNG", "GIF"])
+    def test_output_is_a_real_png(self, tmp_path, fmt):
+        """WebP bytes under a .png name come back from ImgChest as a .webp link."""
+        out, err = image_utils.prepare_for_upload(_write(tmp_path, f"in.{fmt}", fmt))
         assert err is None
         assert out.endswith(".png")
-        assert image_utils.detect_format(out) == "WEBP"
+        assert image_utils.detect_format(out) == "PNG"
 
-    def test_a_png_is_converted_too(self, tmp_path):
+    def test_a_png_is_rewritten_too(self, tmp_path):
         """The old fast path skipped .png entirely, which is how uncapped images
         and unstripped metadata got in."""
-        out, err = image_utils.prepare_for_upload(_write(tmp_path, "in.png", "PNG"))
+        exif = Image.Exif()
+        exif[0x010F] = "a camera"
+        out, err = image_utils.prepare_for_upload(_write(tmp_path, "in.png", "PNG", exif=exif))
         assert err is None
-        assert image_utils.detect_format(out) == "WEBP"
+        with Image.open(out) as img:
+            assert not img.getexif()
 
     def test_oversized_images_are_capped(self, tmp_path):
         out, _ = image_utils.prepare_for_upload(
@@ -68,23 +73,14 @@ class TestPrepareForUpload:
         with Image.open(out) as img:
             assert img.size == (900, 1400)
 
-    def test_it_is_much_smaller_than_the_png_it_replaces(self, tmp_path):
-        source = _write(tmp_path, "in.png", "PNG", size=(1500, 2000))
-        import os
-
-        before = os.path.getsize(source)
-        out, _ = image_utils.prepare_for_upload(source)
-        assert os.path.getsize(out) < before
-
-    def test_an_existing_still_webp_is_not_re_encoded(self, tmp_path):
-        """Lossy to lossy compounds artefacts for no gain."""
+    def test_a_still_webp_loses_nothing(self, tmp_path):
         source = _write(tmp_path, "in.webp", "WEBP", size=(900, 1200), quality=90)
-        import os
-
-        before = os.path.getsize(source)
+        with Image.open(source) as img:
+            before = img.convert("RGB").tobytes()
         out, err = image_utils.prepare_for_upload(source)
         assert err is None
-        assert os.path.getsize(out) == before
+        with Image.open(out) as img:
+            assert img.tobytes() == before
 
     def test_transparency_is_preserved(self, tmp_path):
         source = _write(tmp_path, "in.png", "PNG", mode="RGBA", size=(400, 400))
@@ -200,8 +196,8 @@ class TestGifKeepsItsExtension:
         sent = self._upload(monkeypatch, str(path), "lucy-013-20260927.png")
         assert sent == {"name": "lucy-013-20260927.gif", "title": "lucy-013-20260927.gif"}
 
-    def test_webp_bytes_keep_the_png_name(self, tmp_path, monkeypatch):
-        path = _write(tmp_path, "in.png", "WEBP", size=(32, 32))
+    def test_a_still_keeps_the_png_name(self, tmp_path, monkeypatch):
+        path = _write(tmp_path, "in.png", "PNG", size=(32, 32))
         sent = self._upload(monkeypatch, path, "lucy-013-20260927.png")
         assert sent["name"] == "lucy-013-20260927.png"
 

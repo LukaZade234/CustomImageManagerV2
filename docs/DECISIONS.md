@@ -602,7 +602,8 @@ contend, so there is nothing left to serialise.
 ### Uploading the same picture twice
 
 `custom_images.content_hash` was declared in Phase 1 and left unwired. It holds the **sha256 of the
-stored file** — the normalised WebP that ImgChest actually receives, not the raw upload — and the
+stored file** — the normalised image that ImgChest actually receives (a PNG since 2026-12-30, WebP
+before, and the check tries both), not the raw upload — and the
 upload path checks it *before* calling ImgChest. Both halves matter. Before, because ImgChest
 refuses to delete the only image in a post, so a duplicate that reached it would be permanently
 orphaned, not merely redundant (see "Permanent delete" below). Of the stored file, because that is

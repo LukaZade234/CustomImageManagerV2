@@ -428,7 +428,9 @@ them. There are no v2 users yet, so this costs nothing now.
 
 ### Upload format
 
-- [x] **Store uploads as WebP under a `.png` name.** Verified against a real Mudae card: `$ai`
+- [x] **Store uploads as WebP under a `.png` name.** _Reversed 2026-12-30: ImgChest began naming
+      links by the file's bytes, so WebP came back as `.webp` and `$ai` refused it. Uploads are real
+      PNGs again; `scripts/relink_webp.py` repairs the rows caught in between._ Verified against a real Mudae card: `$ai`
       refuses a URL that does not end in `.png`, but renders whatever bytes arrive. WebP q90 is
       **121 KB against 958 KB and 39ms to encode against 76ms** — smaller *and* faster, so there is
       no trade-off between the two. It also protects resolution: the shrink loop existed because a

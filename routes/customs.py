@@ -27,6 +27,7 @@ from image_utils import (
     content_hash,
     detect_format,
     is_animated,
+    legacy_content_hash,
     prepare_for_upload,
     read_image_dimensions,
     validate_image_file,
@@ -82,7 +83,7 @@ def _run_single_custom_upload_from_temp(
     """Validate, convert, fingerprint and upload one temp file to ImgChest.
 
     The fingerprint is taken from the bytes we are about to send -- the
-    normalised WebP, not the raw upload. That is deliberate: it is the same
+    normalised PNG, not the raw upload. That is deliberate: it is the same
     value the backfill gets by downloading the image again later, whereas
     hashing the raw upload would be unmatchable once the original is gone.
 
@@ -161,7 +162,14 @@ def _run_single_custom_upload_from_temp(
         # matches a backfilled one, and before the upload, so a refused copy is
         # never orphaned on ImgChest.
         digest = content_hash(final_path)
-        blocked, elsewhere = _find_duplicate(char_name, digest, allow_duplicates)
+        # Images added while uploads were WebP are known by that encoding's
+        # hash, or by the original file's own when it already was a WebP.
+        older = (
+            [content_hash(temp_path), legacy_content_hash(final_path)]
+            if conversion_created_new_file
+            else []
+        )
+        blocked, elsewhere = _find_duplicate(char_name, [digest, *older], allow_duplicates)
         if blocked:
             return _UploadOutcome(content_hash=digest, duplicate=blocked, also_on=elsewhere)
 
@@ -244,21 +252,24 @@ def _dedupe_matches(matches: list[dict]) -> list[dict]:
     return out
 
 
-def _find_duplicate(char_name, digest, allow_duplicates):
+def _find_duplicate(char_name, digests, allow_duplicates):
     """The same picture, already here? Returns (blocked, also_on).
 
-    One fingerprint lookup against the whole library, then split: a match on
+    One lookup per fingerprint against the whole library, then split: a match on
     *this* character blocks (unless the caller overrode it), and a match
     elsewhere is only a note, because the same art on a second character is
     usually deliberate.
 
-    The digest is of the file as it will be stored, so this catches the same
-    picture added twice -- not a re-encoded or resized copy. That is the
-    documented scope; see DECISIONS.md, "Uploading the same picture twice".
+    The digests are of the file as it is stored now or would have been before,
+    so this catches the same picture added twice -- not a re-encoded or resized
+    copy. That is the documented scope; see DECISIONS.md, "Uploading the same picture twice".
     """
-    if not digest or not char_name:
+    digests = [digest for digest in dict.fromkeys(digests) if digest]
+    if not digests or not char_name:
         return None, []
-    matches = db.find_images_by_content_hash(digest)
+    matches = _dedupe_matches(
+        [match for digest in digests for match in db.find_images_by_content_hash(digest)]
+    )
     wanted = char_name.casefold()
     same = [m for m in matches if (m["character"] or "").casefold() == wanted]
     elsewhere = [m for m in matches if (m["character"] or "").casefold() != wanted]

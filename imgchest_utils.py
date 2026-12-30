@@ -77,12 +77,12 @@ def _size_clause_mb(file_size_mb, limit_mb=30.0):
 def _name_for_bytes(name, file_path):
     """The upload name, with `.gif` in place of its suffix when the file is a GIF.
 
-    ImgChest takes the link's extension from the name it is given, not from the
-    bytes. Every upload is named `.png` because Mudae wants that for stills (see
-    `image_utils.UPLOAD_SUFFIX`), but a GIF under that name comes back as a
-    `.png` link: the gallery then treats it as a still and thumbnails its first
-    frame, and a `$ai` command carrying it fails in Mudae. Animated GIFs are the one upload kept
-    as-is, so they are the one case that has to keep its real extension.
+    Every upload is named `.png` because Mudae wants that for stills (see
+    `image_utils.UPLOAD_SUFFIX`), but a GIF under that name used to come back as
+    a `.png` link: the gallery then treated it as a still and thumbnailed its
+    first frame, and a `$ai` command carrying it failed in Mudae. Since late
+    December 2026 ImgChest goes by the bytes rather than the name, and keeping
+    the two in agreement is right either way.
     """
     if detect_format(file_path) != "GIF":
         return name
@@ -192,6 +192,13 @@ def upload_to_imgchest(file_path, upload_name=None):
             else:
                 direct_link = "No direct link found"
                 _log("WARNING: no images in response")
+
+            # The host has changed how it picks extensions before, silently. A
+            # still that is not .png is unusable in Mudae, so say so.
+            if display_name.lower().endswith(".png") and not direct_link.lower().endswith(".png"):
+                _logger.warning(
+                    "ImgChest returned a non-.png link for %s: %s", display_name, direct_link
+                )
 
             _log(
                 f"upload SUCCESS: direct_link={direct_link[:80]}{'...' if len(direct_link) > 80 else ''}"
